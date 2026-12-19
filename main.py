@@ -2319,5 +2319,18 @@ assert "LIKE 'ICT-MB-%'" not in full_main_py
 
 os.remove(tmp_db)
 print("ALL CHECKS PASSED! ZERO SYNTAX ERRORS, ZERO INDENT ERRORS, ZERO RUNTIME ERRORS!")
+
+def main():
+    init_db_once()
+    inject_base_css()
+    user = st.session_state.get("user")
+    if not user:
+        render_login_page()
+    elif user["role"] == "admin":
+        render_admin_dashboard(user)
+    else:
+        render_student_dashboard(user)
+
+
 if __name__ == "__main__":
     main()
