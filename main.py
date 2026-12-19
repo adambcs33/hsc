@@ -408,6 +408,83 @@ def is_friday(d: dt.date) -> bool:
     return d.weekday() == 4
 
 
+def is_batch_scheduled_on(batch: str, d: dt.date) -> bool:
+    """Checks if a batch normally has class on date d (Mon=0..Fri=4, Sat=5, Sun=6)."""
+    wd = d.weekday()
+    if wd == 4:
+        return False
+    if batch.startswith("শনি-সোম-বুধ"):
+        return wd in (5, 0, 2)
+    if batch.startswith("রবি-মঙ্গল-বৃহঃ"):
+        return wd in (6, 1, 3)
+    return True
+
+
+def _clean_cell(val) -> str:
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return ""
+    return str(val).strip()
+
+
+def _map_correct_opt(val: str) -> str:
+    s = _clean_cell(val).upper()
+    bn_map = {"ক": "A", "খ": "B", "গ": "C", "ঘ": "D"}
+    if s in bn_map:
+        return bn_map[s]
+    return s if s in ("A", "B", "C", "D") else ""
+
+
+def parse_questions_df(raw_df: pd.DataFrame):
+    df = raw_df.copy()
+    df.columns = [str(c).strip().lower() for c in df.columns]
+
+    def pick(row, keys):
+        for k in keys:
+            if k in df.columns:
+                v = _clean_cell(row.get(k, ""))
+                if v != "":
+                    return v
+        return ""
+
+    valid = []
+    errors = []
+    for idx, r in df.iterrows():
+        row_no = idx + 2
+        q_type = pick(r, ["q_type", "type", "question_type", "ধরন"]).upper()
+        if q_type not in ("MCQ", "CQ"):
+            errors.append(f"Row {row_no}: q_type অবশ্যই MCQ অথবা CQ হতে হবে (পাওয়া গেছে: '{q_type}')")
+            continue
+        q_text = pick(r, ["q_text", "question", "question_text", "প্রশ্ন"])
+        if not q_text:
+            errors.append(f"Row {row_no}: প্রশ্ন খালি রয়েছে")
+            continue
+        raw_marks = pick(r, ["marks", "mark", "নম্বর"])
+        try:
+            marks = float(raw_marks) if raw_marks else (1.0 if q_type == "MCQ" else 10.0)
+        except ValueError:
+            marks = 1.0 if q_type == "MCQ" else 10.0
+        if marks <= 0:
+            marks = 1.0 if q_type == "MCQ" else 10.0
+
+        if q_type == "MCQ":
+            opt_a = pick(r, ["opt_a", "a", "option_a", "অপশন ক"])
+            opt_b = pick(r, ["opt_b", "b", "option_b", "অপশন খ"])
+            opt_c = pick(r, ["opt_c", "c", "option_c", "অপশন গ"])
+            opt_d = pick(r, ["opt_d", "d", "option_d", "অপশন ঘ"])
+            correct = _map_correct_opt(pick(r, ["correct_opt", "correct", "answer", "ans", "সঠিক উত্তর"]))
+            if not all([opt_a, opt_b, opt_c, opt_d]):
+                errors.append(f"Row {row_no} (MCQ): ৪টি অপশন (opt_a..opt_d) পূরণ করতে হবে")
+                continue
+            if not correct:
+                errors.append(f"Row {row_no} (MCQ): correct_opt অবশ্যই A/B/C/D অথবা ক/খ/গ/ঘ হতে হবে")
+                continue
+            valid.append((q_type, q_text, opt_a, opt_b, opt_c, opt_d, correct, marks))
+        else:
+            valid.append((q_type, q_text, "", "", "", "", "", marks))
+    return valid, errors
+    return d.weekday() == 4
+
+
 # ==============================================================================
 # SCHEMA INITIALIZATION (Runs once per app boot via st.cache_resource)
 # ==============================================================================
@@ -984,29 +1061,35 @@ def render_login_page():
         unsafe_allow_html=True,
     )
 
-    st.subheader("📅 ব্যাচসমূহ ও খালি সিট (শুক্রবার ছাড়া প্রতিদিন • প্রতি ব্যাচে সর্বোচ্চ ২৫ জন)")
+    st.subheader("📅 ব্যাচসমূহ ও খালি সিট (শুক্রবার বন্ধ • প্রতি ব্যাচে সর্বোচ্চ ২৫ জন)")
     with get_conn() as conn:
         batch_rows = conn.execute(
             "SELECT batch, COUNT(*) AS cnt FROM users WHERE role = 'student' AND is_active = 1 GROUP BY batch"
         ).fetchall()
     batch_counts = {r["batch"]: int(r["cnt"]) for r in batch_rows}
 
-    cols = st.columns(4)
-    for idx, b in enumerate(BATCHES):
-        cnt = batch_counts.get(b, 0)
-        left = MAX_PER_BATCH - cnt
-        color = "#16a34a" if left > 5 else ("#d97706" if left > 0 else "#dc2626")
-        with cols[idx]:
-            st.markdown(
-                f"""
-                <div class="status-card" style="border-left: 5px solid {color};">
-                    <strong>{b}</strong><br/>
-                    <span style="font-size:0.9rem;">ভর্তি: {cnt} / {MAX_PER_BATCH} জন</span><br/>
-                    <span style="color:{color}; font-weight:700;">খালি সিট: {left} টি</span>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+    for group_title, group_batches in [
+        ("🗓️ শনি, সোম ও বুধ", BATCHES_SAT_MON_WED),
+        ("🗓️ রবি, মঙ্গল ও বৃহস্পতি", BATCHES_SUN_TUE_THU),
+    ]:
+        st.markdown(f"**{group_title}**")
+        cols = st.columns(4)
+        for idx, b in enumerate(group_batches):
+            cnt = batch_counts.get(b, 0)
+            left = MAX_PER_BATCH - cnt
+            time_label = b.split(" | ")[-1]
+            color = "#16a34a" if left > 5 else ("#d97706" if left > 0 else "#dc2626")
+            with cols[idx]:
+                st.markdown(
+                    f"""
+                    <div class="status-card" style="border-left: 5px solid {color};">
+                        <strong>{time_label}</strong><br/>
+                        <span style="font-size:0.9rem;">ভর্তি: {cnt} / {MAX_PER_BATCH} জন</span><br/>
+                        <span style="color:{color}; font-weight:700;">খালি সিট: {left} টি</span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
     tab_login, tab_reg = st.tabs(["🔐 লগইন (Student / Teacher)", "📝 নতুন শিক্ষার্থী ভর্তি ও ID তৈরি"])
 
@@ -1132,11 +1215,17 @@ def render_admin_dashboard(user):
         m5.metric("🔴 ১২+ ক্লাস (কল)", red_count)
 
         st.subheader("ব্যাচভিত্তিক সিট অবস্থান")
-        bcols = st.columns(4)
-        for idx, b in enumerate(BATCHES):
-            cnt = int((df_all["ব্যাচ"] == b).sum()) if not df_all.empty else 0
-            with bcols[idx]:
-                st.progress(cnt / MAX_PER_BATCH, text=f"{b}: {cnt}/{MAX_PER_BATCH} জন")
+        for group_title, group_batches in [
+            ("শনি, সোম ও বুধ", BATCHES_SAT_MON_WED),
+            ("রবি, মঙ্গল ও বৃহস্পতি", BATCHES_SUN_TUE_THU),
+        ]:
+            st.caption(f"**{group_title}**")
+            bcols = st.columns(4)
+            for idx, b in enumerate(group_batches):
+                cnt = int((df_all["ব্যাচ"] == b).sum()) if not df_all.empty else 0
+                time_label = b.split(" | ")[-1]
+                with bcols[idx]:
+                    st.progress(cnt / MAX_PER_BATCH, text=f"{time_label}: {cnt}/{MAX_PER_BATCH} জন")
 
         st.subheader("সকল শিক্ষার্থীর লাইভ স্ট্যাটাস (কততম দিন চলে ও কালারফুল মার্কিং)")
         st.markdown(
@@ -1171,17 +1260,21 @@ def render_admin_dashboard(user):
         with a2:
             att_date = st.date_input("তারিখ", value=today_date())
 
-        friday_flag = is_friday(att_date)
-        allow_friday = False
+       friday_flag = is_friday(att_date)
+        scheduled_flag = is_batch_scheduled_on(sel_batch, att_date)
+        allow_extra = False
         if friday_flag:
-            st.warning("⚠️ আজ **শুক্রবার**! রুটিন অনুযায়ী শুক্রবার বন্ধ থাকে।")
-            allow_friday = st.checkbox("স্পেশাল/এক্সট্রা ক্লাস হিসেবে শুক্রবারের হাজিরা নিতে চাই")
+            st.warning("⚠️ নির্বাচিত তারিখ **শুক্রবার**! রুটিন অনুযায়ী শুক্রবার বন্ধ থাকে।")
+            allow_extra = st.checkbox("স্পেশাল/এক্সট্রা ক্লাস হিসেবে শুক্রবারের হাজিরা নিতে চাই")
+        elif not scheduled_flag:
+            st.warning(f"⚠️ নির্বাচিত তারিখে **{sel_batch}** ব্যাচের নিয়মিত ক্লাস নেই।")
+            allow_extra = st.checkbox("এক্সট্রা/মেকআপ ক্লাস হিসেবে হাজিরা নিতে চাই")
 
         batch_df = df_all[df_all["ব্যাচ"] == sel_batch].reset_index(drop=True) if not df_all.empty else pd.DataFrame()
         if batch_df.empty:
             st.info(f"'{sel_batch}' ব্যাচে এখনো কোনো শিক্ষার্থী নেই।")
-        elif friday_flag and not allow_friday:
-            st.info("শুক্রবারের হাজিরা চালু করতে উপরের চেকবক্সে টিক দিন।")
+        elif (not scheduled_flag) and (not allow_extra):
+            st.info("হাজিরা চালু করতে উপরের এক্সট্রা ক্লাস চেকবক্সে টিক দিন।")
         else:
             with get_conn() as conn:
                 existing_rows = conn.execute(
@@ -1388,11 +1481,15 @@ def render_admin_dashboard(user):
                 [
                     {
                         "name": "Rahim Ahmed",
-                        "batch": "8:00 AM - 9:00 AM",
+                       "batch": "শনি-সোম-বুধ | 8:00 AM - 9:00 AM",
                         "student_phone": "01711111111",
                         "guardian_phone": "01722222222",
                         "college": "Moulvibazar Govt. College",
                         "password": "1234",
+                    },
+                    {
+                        "name": "Sadia Islam",
+                        "batch": "রবি-মঙ্গল-বৃহঃ | 1:30 PM - 2:30 PM",
                     },
                     {
                         "name": "Sadia Islam",
@@ -1548,42 +1645,140 @@ def render_admin_dashboard(user):
                 sel_ex_lbl = st.selectbox("পরীক্ষা নির্বাচন করুন", list(ex_map.keys()))
                 sel_ex_id = ex_map[sel_ex_lbl]
 
-                q_type = st.radio("প্রশ্নের ধরন", ["MCQ", "CQ"], horizontal=True)
-                with st.form("add_q_form"):
-                    q_text = st.text_area("প্রশ্ন লিখুন *")
-                    marks = st.number_input("নম্বর", min_value=0.5, value=1.0 if q_type == "MCQ" else 10.0, step=0.5)
-                    opt_a = opt_b = opt_c = opt_d = ""
-                    correct = ""
-                    if q_type == "MCQ":
-                        oc1, oc2 = st.columns(2)
-                        with oc1:
-                            opt_a = st.text_input("অপশন A *")
-                            opt_c = st.text_input("অপশন C *")
-                        with oc2:
-                            opt_b = st.text_input("অপশন B *")
-                            opt_d = st.text_input("অপশন D *")
-                        correct = st.selectbox("সঠিক উত্তর", ["A", "B", "C", "D"])
-                    if st.form_submit_button("প্রশ্ন যোগ করুন", type="primary"):
-                        if not q_text.strip():
-                            st.error("প্রশ্ন লিখুন।")
-                        elif q_type == "MCQ" and not all([opt_a, opt_b, opt_c, opt_d]):
-                            st.error("সবগুলো অপশন পূরণ করুন।")
-                        else:
-                            with get_conn() as conn:
-                                conn.execute(
-                                    """
-                                    INSERT INTO questions(exam_id, q_type, q_text, opt_a, opt_b, opt_c, opt_d, correct_opt, marks)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                                    """,
-                                    (
-                                        sel_ex_id, q_type, q_text.strip(),
-                                        opt_a.strip(), opt_b.strip(), opt_c.strip(), opt_d.strip(),
-                                        correct, float(marks),
-                                    ),
-                                )
-                            st.success("✅ প্রশ্ন সংরক্ষণ হয়েছে!")
-                            st.rerun()
+                q_mode_excel, q_mode_manual = st.tabs(
+                    ["📊 Excel / CSV আপলোড করে প্রশ্ন যোগ (MCQ & CQ)", "✍️ হাতে লিখে একক প্রশ্ন যোগ"]
+                )
 
+                with q_mode_excel:
+                    st.write(
+                        "নিচের নমুনা Excel টেমপ্লেট ডাউনলোড করে আপনার **MCQ ও CQ** প্রশ্ন সাজিয়ে আপলোড করুন। "
+                        "সঠিক উত্তরে **`A/B/C/D`** অথবা **`ক/খ/গ/ঘ`** — যেকোনোটি লিখলেই কাজ করবে!"
+                    )
+                    q_sample_df = pd.DataFrame(
+                        [
+                            {
+                                "q_type": "MCQ",
+                                "q_text": "বাইনারি সংখ্যা পদ্ধতির ভিত্তি কত?",
+                                "opt_a": "2",
+                                "opt_b": "8",
+                                "opt_c": "10",
+                                "opt_d": "16",
+                                "correct_opt": "A",
+                                "marks": "1",
+                            },
+                            {
+                                "q_type": "MCQ",
+                                "q_text": "HTML এর পূর্ণরূপ কী?",
+                                "opt_a": "Hyper Text Markup Language",
+                                "opt_b": "High Text Machine Language",
+                                "opt_c": "Hyper Tool Multi Language",
+                                "opt_d": "Home Tool Markup Language",
+                                "correct_opt": "ক",
+                                "marks": "1",
+                            },
+                            {
+                                "q_type": "CQ",
+                                "q_text": "(ক) সংখ্যা পদ্ধতি কী? (খ) (1011)2 কে দশমিক সংখ্যায় রূপান্তর করো।",
+                                "opt_a": "",
+                                "opt_b": "",
+                                "opt_c": "",
+                                "opt_d": "",
+                                "correct_opt": "",
+                                "marks": "10",
+                            },
+                        ]
+                    )
+                    qbuf = io.BytesIO()
+                    with pd.ExcelWriter(qbuf, engine="openpyxl") as writer:
+                        q_sample_df.to_excel(writer, index=False, sheet_name="Questions")
+                    st.download_button(
+                        "📥 নমুনা প্রশ্ন Excel টেমপ্লেট ডাউনলোড (.xlsx)",
+                        data=qbuf.getvalue(),
+                        file_name="question_upload_template.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+
+                    q_file = st.file_uploader(
+                        "প্রশ্নের Excel বা CSV ফাইল আপলোড করুন (.xlsx / .csv)",
+                        type=["xlsx", "csv"],
+                        key="q_bulk_uploader",
+                    )
+                    if q_file is not None:
+                        try:
+                            if q_file.name.lower().endswith(".csv"):
+                                raw_q_df = pd.read_csv(q_file, dtype=str, keep_default_na=False)
+                            else:
+                                raw_q_df = pd.read_excel(q_file, dtype=str, keep_default_na=False)
+                            valid_qs, q_errors = parse_questions_df(raw_q_df)
+
+                            mcq_cnt = sum(1 for x in valid_qs if x[0] == "MCQ")
+                            cq_cnt = sum(1 for x in valid_qs if x[0] == "CQ")
+                            st.info(f"ফাইল যাচাই সম্পন্ন: **{mcq_cnt} টি MCQ** এবং **{cq_cnt} টি CQ** প্রশ্ন যোগ করার জন্য প্রস্তুত।")
+                            st.dataframe(raw_q_df.head(20), width="stretch", hide_index=True)
+
+                            if q_errors:
+                                with st.expander(f"⚠️ {len(q_errors)} টি রো বাদ পড়বে (বিস্তারিত দেখুন)"):
+                                    for err in q_errors:
+                                        st.write(f"- {err}")
+
+                            if valid_qs and st.button(
+                                f"🚀 সব প্রশ্ন ({len(valid_qs)} টি) এই পরীক্ষায় যোগ করুন",
+                                type="primary",
+                                key="import_q_btn",
+                            ):
+                                with get_conn() as conn:
+                                    for q_item in valid_qs:
+                                        conn.execute(
+                                            """
+                                            INSERT INTO questions(exam_id, q_type, q_text, opt_a, opt_b, opt_c, opt_d, correct_opt, marks)
+                                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                            """,
+                                            (sel_ex_id, *q_item),
+                                        )
+                                st.success(f"🎉 সফলভাবে {len(valid_qs)} টি প্রশ্ন ({mcq_cnt} MCQ, {cq_cnt} CQ) যোগ করা হয়েছে!")
+                                st.rerun()
+                        except Exception as exc:
+                            st.error(f"ফাইল পড়তে সমস্যা হয়েছে: {exc}")
+
+                with q_mode_manual:
+                    q_type = st.radio("প্রশ্নের ধরন", ["MCQ", "CQ"], horizontal=True)
+                    with st.form("add_q_form"):
+                        q_text = st.text_area("প্রশ্ন লিখুন *")
+                        marks = st.number_input("নম্বর", min_value=0.5, value=1.0 if q_type == "MCQ" else 10.0, step=0.5)
+                        opt_a = opt_b = opt_c = opt_d = ""
+                        correct = ""
+                        if q_type == "MCQ":
+                            oc1, oc2 = st.columns(2)
+                            with oc1:
+                                opt_a = st.text_input("অপশন A *")
+                                opt_c = st.text_input("অপশন C *")
+                            with oc2:
+                                opt_b = st.text_input("অপশন B *")
+                                opt_d = st.text_input("অপশন D *")
+                            correct = st.selectbox("সঠিক উত্তর", ["A", "B", "C", "D"])
+                        if st.form_submit_button("প্রশ্ন যোগ করুন", type="primary"):
+                            if not q_text.strip():
+                                st.error("প্রশ্ন লিখুন।")
+                            elif q_type == "MCQ" and not all([opt_a, opt_b, opt_c, opt_d]):
+                                st.error("সবগুলো অপশন পূরণ করুন।")
+                            else:
+                                with get_conn() as conn:
+                                    conn.execute(
+                                        """
+                                        INSERT INTO questions(exam_id, q_type, q_text, opt_a, opt_b, opt_c, opt_d, correct_opt, marks)
+                                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                        """,
+                                        (
+                                            sel_ex_id, q_type, q_text.strip(),
+                                            opt_a.strip(), opt_b.strip(), opt_c.strip(), opt_d.strip(),
+                                            correct, float(marks),
+                                        ),
+                                    )
+                                st.success("✅ প্রশ্ন সংরক্ষণ হয়েছে!")
+                                st.rerun()
+
+                st.divider()
+                st.markdown("#### এই পরীক্ষার বর্তমান প্রশ্নসমূহ")
                 with get_conn() as conn:
                     q_df = conn.fetch_df(
                         """
@@ -1594,6 +1789,13 @@ def render_admin_dashboard(user):
                         (sel_ex_id,),
                     )
                 st.dataframe(q_df, width="stretch", hide_index=True)
+                if not q_df.empty:
+                    del_q_id = st.selectbox("ভুল প্রশ্ন ডিলিট করতে ID নির্বাচন করুন", q_df["ID"].tolist(), key="del_q_sel")
+                    if st.button("🗑️ নির্বাচিত প্রশ্ন ডিলিট করুন", key="del_q_btn"):
+                        with get_conn() as conn:
+                            conn.execute("DELETE FROM questions WHERE id = ?", (int(del_q_id),))
+                        st.success(f"প্রশ্ন #{del_q_id} ডিলিট করা হয়েছে।")
+                        st.rerun()
 
         with t_res:
             with get_conn() as conn:
