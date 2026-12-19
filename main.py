@@ -2319,3 +2319,5 @@ assert "LIKE 'ICT-MB-%'" not in full_main_py
 
 os.remove(tmp_db)
 print("ALL CHECKS PASSED! ZERO SYNTAX ERRORS, ZERO INDENT ERRORS, ZERO RUNTIME ERRORS!")
+if __name__ == "__main__":
+    main()
