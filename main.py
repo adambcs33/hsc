@@ -77,9 +77,11 @@ class DBConnection:
     def _sql(self, query: str) -> str:
         return query.replace("?", "%s") if self.is_pg else query
 
-    def execute(self, query: str, params=()):
+    def execute(self, query: str, params=None):
         sql = self._sql(query)
-        return self._conn.execute(sql, tuple(params) if params else ())
+        if params:
+            return self._conn.execute(sql, tuple(params))
+        return self._conn.execute(sql)
 
     def fetch_df(self, query: str, params=()) -> pd.DataFrame:
         cur = self.execute(query, params)
@@ -712,7 +714,8 @@ def restore_from_backup_json(raw_bytes: bytes):
 
 def generate_next_student_code(conn) -> str:
     rows = conn.execute(
-        "SELECT user_code FROM users WHERE role = 'student' AND user_code LIKE 'ICT-MB-%'"
+        "SELECT user_code FROM users WHERE role = 'student' AND user_code LIKE ?",
+        ("ICT-MB-%",),
     ).fetchall()
     max_num = 0
     for r in rows:
