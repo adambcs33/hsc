@@ -1259,7 +1259,6 @@ def render_admin_dashboard(user):
             sel_batch = st.selectbox("ব্যাচ নির্বাচন করুন", BATCHES, key="att_batch")
         with a2:
             att_date = st.date_input("তারিখ", value=today_date())
-
        friday_flag = is_friday(att_date)
         scheduled_flag = is_batch_scheduled_on(sel_batch, att_date)
         allow_extra = False
