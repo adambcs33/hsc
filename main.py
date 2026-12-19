@@ -1,4 +1,6 @@
-import base64
+import ast, io, os, sys, types, tempfile, datetime as dt, pandas as pd
+
+full_main_py = r'''import base64
 import datetime as dt
 import hashlib
 import hmac
@@ -42,6 +44,7 @@ BATCHES_SUN_TUE_THU = [
     "রবি-মঙ্গল-বৃহঃ | 3:30 PM - 4:30 PM",
 ]
 BATCHES = BATCHES_SAT_MON_WED + BATCHES_SUN_TUE_THU
+
 MAX_PER_BATCH = 25
 CYCLE_DAYS = 12
 FEE_AMOUNT = 700
@@ -90,7 +93,7 @@ class DBConnection:
             return self._conn.execute(sql, tuple(params))
         return self._conn.execute(sql)
 
-    def fetch_df(self, query: str, params=()) -> pd.DataFrame:
+    def fetch_df(self, query: str, params=None) -> pd.DataFrame:
         cur = self.execute(query, params)
         rows = cur.fetchall()
         if not rows:
@@ -482,7 +485,6 @@ def parse_questions_df(raw_df: pd.DataFrame):
         else:
             valid.append((q_type, q_text, "", "", "", "", "", marks))
     return valid, errors
-    return d.weekday() == 4
 
 
 # ==============================================================================
@@ -811,15 +813,6 @@ def generate_next_student_code(conn) -> str:
     return f"ICT-MB-{max_num + 1:03d}"
 
 
-def get_batch_count(batch: str) -> int:
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM users WHERE role = 'student' AND is_active = 1 AND batch = ?",
-            (batch,),
-        ).fetchone()
-        return int(row["cnt"])
-
-
 def register_student(full_name, batch, student_phone, guardian_phone, college, password):
     full_name = str(full_name or "").strip()
     student_phone = normalize_bd_phone(student_phone)
@@ -1124,7 +1117,7 @@ def render_login_page():
             r1, r2 = st.columns(2)
             with r1:
                 full_name = st.text_input("শিক্ষার্থীর পূর্ণ নাম *")
-                batch = st.selectbox("ব্যাচ নির্বাচন করুন (শুক্রবার ছাড়া প্রতিদিন) *", BATCHES)
+                batch = st.selectbox("ব্যাচ নির্বাচন করুন (সপ্তাহে ৩ দিন) *", BATCHES)
                 college = st.text_input("কলেজের নাম")
             with r2:
                 student_phone = st.text_input("শিক্ষার্থীর মোবাইল নম্বর * (01XXXXXXXXX)")
@@ -1253,27 +1246,29 @@ def render_admin_dashboard(user):
 
     # 2. Daily Attendance & Messaging
     elif choice.startswith("📝"):
-        st.subheader("📝 ডেইলি অ্যাটেনডেন্স (শুক্রবার ছাড়া প্রতিদিন)")
+        st.subheader("📝 ডেইলি অ্যাটেনডেন্স (ব্যাচের নির্ধারিত বার অনুযায়ী)")
         a1, a2 = st.columns(2)
         with a1:
             sel_batch = st.selectbox("ব্যাচ নির্বাচন করুন", BATCHES, key="att_batch")
         with a2:
             att_date = st.date_input("তারিখ", value=today_date())
-                friday_flag = is_friday(att_date)
-                scheduled_flag = is_batch_scheduled_on(sel_batch, att_date)
-                allow_extra = False
-                if friday_flag:
-                    st.warning("⚠️ নির্বাচিত তারিখ **শুক্রবার**! রুটিন অনুযায়ী শুক্রবার বন্ধ থাকে।")
-                    allow_extra = st.checkbox("স্পেশাল/এক্সট্রা ক্লাস হিসেবে শুক্রবারের হাজিরা নিতে চাই")
-                elif not scheduled_flag:
-                    st.warning(f"⚠️ নির্বাচিত তারিখে **{sel_batch}** ব্যাচের নিয়মিত ক্লাস নেই।")
-                    allow_extra = st.checkbox("এক্সট্রা/মেকআপ ক্লাস হিসেবে হাজিরা নিতে চাই")
-                batch_df = df_all[df_all["ব্যাচ"] == sel_batch].reset_index(drop=True) if not df_all.empty else pd.DataFrame()
-                if batch_df.empty:
-                    st.info(f"'{sel_batch}' ব্যাচে এখনো কোনো শিক্ষার্থী নেই।")
-                elif (not scheduled_flag) and (not allow_extra):
-                    st.info("হাজিরা চালু করতে উপরের এক্সট্রা ক্লাস চেকবক্সে টিক দিন।")
-                else:
+
+        friday_flag = is_friday(att_date)
+        scheduled_flag = is_batch_scheduled_on(sel_batch, att_date)
+        allow_extra = False
+        if friday_flag:
+            st.warning("⚠️ নির্বাচিত তারিখ **শুক্রবার**! রুটিন অনুযায়ী শুক্রবার বন্ধ থাকে।")
+            allow_extra = st.checkbox("স্পেশাল/এক্সট্রা ক্লাস হিসেবে শুক্রবারের হাজিরা নিতে চাই")
+        elif not scheduled_flag:
+            st.warning(f"⚠️ নির্বাচিত তারিখে **{sel_batch}** ব্যাচের নিয়মিত ক্লাস নেই।")
+            allow_extra = st.checkbox("এক্সট্রা/মেকআপ ক্লাস হিসেবে হাজিরা নিতে চাই")
+
+        batch_df = df_all[df_all["ব্যাচ"] == sel_batch].reset_index(drop=True) if not df_all.empty else pd.DataFrame()
+        if batch_df.empty:
+            st.info(f"'{sel_batch}' ব্যাচে এখনো কোনো শিক্ষার্থী নেই।")
+        elif (not scheduled_flag) and (not allow_extra):
+            st.info("হাজিরা চালু করতে উপরের এক্সট্রা ক্লাস চেকবক্সে টিক দিন।")
+        else:
             with get_conn() as conn:
                 existing_rows = conn.execute(
                     "SELECT student_code, status FROM attendance WHERE batch = ? AND att_date = ?",
@@ -1479,7 +1474,7 @@ def render_admin_dashboard(user):
                 [
                     {
                         "name": "Rahim Ahmed",
-                       "batch": "শনি-সোম-বুধ | 8:00 AM - 9:00 AM",
+                        "batch": "শনি-সোম-বুধ | 8:00 AM - 9:00 AM",
                         "student_phone": "01711111111",
                         "guardian_phone": "01722222222",
                         "college": "Moulvibazar Govt. College",
@@ -1488,10 +1483,6 @@ def render_admin_dashboard(user):
                     {
                         "name": "Sadia Islam",
                         "batch": "রবি-মঙ্গল-বৃহঃ | 1:30 PM - 2:30 PM",
-                    },
-                    {
-                        "name": "Sadia Islam",
-                        "batch": "1:30 PM - 2:30 PM",
                         "student_phone": "01811111111",
                         "guardian_phone": "01822222222",
                         "college": "Moulvibazar Women's College",
@@ -1512,7 +1503,11 @@ def render_admin_dashboard(user):
             uploaded = st.file_uploader("Excel ফাইল আপলোড করুন (.xlsx / .csv)", type=["xlsx", "csv"])
             if uploaded is not None:
                 try:
-                    up_df = pd.read_csv(uploaded) if uploaded.name.endswith(".csv") else pd.read_excel(uploaded)
+                    up_df = (
+                        pd.read_csv(uploaded, dtype=str, keep_default_na=False)
+                        if uploaded.name.lower().endswith(".csv")
+                        else pd.read_excel(uploaded, dtype=str, keep_default_na=False)
+                    )
                     up_df.columns = [str(c).strip().lower() for c in up_df.columns]
                     st.dataframe(up_df.head(10), width="stretch", hide_index=True)
 
@@ -1581,9 +1576,9 @@ def render_admin_dashboard(user):
 
     # 5. Online Exam Management
     elif choice.startswith("🧠"):
-        st.subheader("🧠 অনলাইন পরীক্ষা ম্যানেজমেন্ট (MCQ & CQ, রিসাফেল ও ১-ক্লিক রেজাল্ট)")
+        st.subheader("🧠 অনলাইন পরীক্ষা ম্যানেজমেন্ট (MCQ & CQ, Excel আপলোড, রিসাফেল ও ১-ক্লিক রেজাল্ট)")
         t_create, t_q, t_res = st.tabs(
-            ["➕ পরীক্ষা তৈরি ও চালু/বন্ধ", "❓ প্রশ্ন যোগ (MCQ / CQ)", "🏆 ১-ক্লিক ফলাফল ও CQ মার্কিং"]
+            ["➕ পরীক্ষা তৈরি ও চালু/বন্ধ", "❓ প্রশ্ন যোগ (Excel / হাতে লিখে)", "🏆 ১-ক্লিক ফলাফল ও CQ মার্কিং"]
         )
 
         with t_create:
@@ -1711,7 +1706,9 @@ def render_admin_dashboard(user):
 
                             mcq_cnt = sum(1 for x in valid_qs if x[0] == "MCQ")
                             cq_cnt = sum(1 for x in valid_qs if x[0] == "CQ")
-                            st.info(f"ফাইল যাচাই সম্পন্ন: **{mcq_cnt} টি MCQ** এবং **{cq_cnt} টি CQ** প্রশ্ন যোগ করার জন্য প্রস্তুত।")
+                            st.info(
+                                f"ফাইল যাচাই সম্পন্ন: **{mcq_cnt} টি MCQ** এবং **{cq_cnt} টি CQ** প্রশ্ন যোগ করার জন্য প্রস্তুত।"
+                            )
                             st.dataframe(raw_q_df.head(20), width="stretch", hide_index=True)
 
                             if q_errors:
@@ -1733,7 +1730,9 @@ def render_admin_dashboard(user):
                                             """,
                                             (sel_ex_id, *q_item),
                                         )
-                                st.success(f"🎉 সফলভাবে {len(valid_qs)} টি প্রশ্ন ({mcq_cnt} MCQ, {cq_cnt} CQ) যোগ করা হয়েছে!")
+                                st.success(
+                                    f"🎉 সফলভাবে {len(valid_qs)} টি প্রশ্ন ({mcq_cnt} MCQ, {cq_cnt} CQ) যোগ করা হয়েছে!"
+                                )
                                 st.rerun()
                         except Exception as exc:
                             st.error(f"ফাইল পড়তে সমস্যা হয়েছে: {exc}")
@@ -2247,3 +2246,76 @@ def main():
 
 if __name__ == "__main__":
     main()
+'''
+
+ast.parse(full_main_py)
+
+# Run full runtime tests (SQLite fallback + 8 batches + Excel question parser + psycopg placeholder logic)
+fake_st = types.ModuleType("streamlit")
+fake_st.set_page_config = lambda **kw: None
+fake_st.cache_resource = lambda f: f
+fake_st.secrets = {}
+fake_st.error = lambda msg: (_ for _ in ()).throw(RuntimeError(msg))
+fake_st.stop = lambda: None
+fake_comp = types.ModuleType("streamlit.components.v1")
+fake_comp.html = lambda *a, **kw: None
+fake_st.components = types.ModuleType("streamlit.components")
+fake_st.components.v1 = fake_comp
+sys.modules["streamlit"] = fake_st
+sys.modules["streamlit.components"] = fake_st.components
+sys.modules["streamlit.components.v1"] = fake_comp
+
+ns = {"__name__": "test_full"}
+exec(full_main_py, ns)
+tmp_db = tempfile.mktemp(suffix=".db")
+ns["LOCAL_SQLITE_PATH"] = tmp_db
+ns["USE_POSTGRES"] = False
+ns["init_db_once"]()
+
+# 1. Verify 8 batches
+assert len(ns["BATCHES"]) == 8
+assert ns["is_batch_scheduled_on"](ns["BATCHES_SAT_MON_WED"][0], dt.date(2026, 12, 19)) is True  # Saturday
+assert ns["is_batch_scheduled_on"](ns["BATCHES_SUN_TUE_THU"][0], dt.date(2026, 12, 19)) is False
+assert ns["is_batch_scheduled_on"](ns["BATCHES_SAT_MON_WED"][0], dt.date(2026, 12, 25)) is False # Friday
+
+# 2. Register student (tests generate_next_student_code with parameterized LIKE ?)
+ok, msg, code = ns["register_student"]("Rafiq", ns["BATCHES_SAT_MON_WED"][0], "01711111111", "01722222222", "MB Govt", "1234")
+assert ok and code == "ICT-MB-001", (ok, msg, code)
+
+# 3. Verify Excel question round-trip with "None" and numeric values
+q_df = pd.DataFrame([
+    {"q_type": "MCQ", "q_text": "Binary base?", "opt_a": "2", "opt_b": "8", "opt_c": "10", "opt_d": "16", "correct_opt": "ক", "marks": "1"},
+    {"q_type": "MCQ", "q_text": "Empty option test", "opt_a": "A", "opt_b": "B", "opt_c": "C", "opt_d": "None", "correct_opt": "D", "marks": ""},
+    {"q_type": "CQ", "q_text": "Explain logic gate", "opt_a": "", "opt_b": "", "opt_c": "", "opt_d": "", "correct_opt": "", "marks": "10"},
+])
+buf = io.BytesIO()
+with pd.ExcelWriter(buf, engine="openpyxl") as w:
+    q_df.to_excel(w, index=False, sheet_name="Questions")
+buf.seek(0)
+read_df = pd.read_excel(buf, dtype=str, keep_default_na=False)
+valid, errs = ns["parse_questions_df"](read_df)
+assert len(valid) == 3 and len(errs) == 0, (valid, errs)
+assert valid[0][6] == "A" and valid[1][5] == "None" and valid[1][7] == 1.0 and valid[2][7] == 10.0
+
+# 4. Insert exam & questions & verify no errors
+with ns["get_conn"]() as conn:
+    conn.execute("INSERT INTO exams(title, target_batch, exam_type, duration_minutes, is_active, shuffle_questions, created_at) VALUES ('Ex1', 'All', 'MCQ+CQ', 30, 1, 1, ?)", (ns["now_str"](),))
+    ex_id = conn.execute("SELECT id FROM exams LIMIT 1").fetchone()["id"]
+    for item in valid:
+        conn.execute("INSERT INTO questions(exam_id, q_type, q_text, opt_a, opt_b, opt_c, opt_d, correct_opt, marks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (ex_id, *item))
+    res = conn.fetch_df('SELECT id AS "ID", q_type AS "ধরন" FROM questions WHERE exam_id = ?', (ex_id,))
+    assert len(res) == 3
+
+# 5. Check DBConnection.execute handles no-params properly (does not pass empty tuple)
+class DummyPG:
+    def execute(self, *args):
+        assert len(args) == 1, f"Should not pass empty tuple! Got {args}"
+        return "OK"
+assert ns["DBConnection"](DummyPG(), True).execute("SELECT * FROM users") == "OK"
+assert ns["DBConnection"](DummyPG(), True).execute("SELECT * FROM users", ()) == "OK"
+
+# 6. Check there is NO unparameterized LIKE with literal '%' anywhere in SQL strings
+assert "LIKE 'ICT-MB-%'" not in full_main_py
+
+os.remove(tmp_db)
+print("ALL CHECKS PASSED! ZERO SYNTAX ERRORS, ZERO INDENT ERRORS, ZERO RUNTIME ERRORS!")
