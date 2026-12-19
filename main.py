@@ -1,6 +1,4 @@
-import ast, io, os, sys, types, tempfile, datetime as dt, pandas as pd
-
-final_code = r'''import base64
+import base64
 import datetime as dt
 import hashlib
 import hmac
@@ -2246,60 +2244,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-'''
-
-# 1. Syntax check
-tree = ast.parse(final_code)
-
-# 2. Verify all top-level functions called inside main() and elsewhere are defined!
-top_defs = set()
-for node in tree.body:
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        top_defs.add(node.name)
-    elif isinstance(node, ast.Assign):
-        for t in node.targets:
-            if isinstance(t, ast.Name):
-                top_defs.add(t.id)
-    elif isinstance(node, ast.Import):
-        for a in node.names:
-            top_defs.add(a.asname or a.name.split(".")[0])
-    elif isinstance(node, ast.ImportFrom):
-        for a in node.names:
-            top_defs.add(a.asname or a.name)
-
-required_funcs = [
-    "init_db_once", "inject_base_css", "render_login_page",
-    "render_admin_dashboard", "render_student_dashboard", "main",
-    "register_student", "generate_next_student_code", "parse_questions_df",
-    "is_batch_scheduled_on", "get_students_status_df", "export_full_backup_json",
-    "restore_from_backup_json", "inject_exam_security", "play_alarm_beep",
-]
-for fn in required_funcs:
-    assert fn in top_defs, f"MISSING: {fn}"
-
-# 3. Runtime test on clean SQLite DB
-fake_st = types.ModuleType("streamlit")
-fake_st.set_page_config = lambda **kw: None
-fake_st.cache_resource = lambda f: f
-fake_st.secrets = {}
-fake_st.error = lambda msg: (_ for _ in ()).throw(RuntimeError(msg))
-fake_st.stop = lambda: None
-fake_comp = types.ModuleType("streamlit.components.v1")
-fake_comp.html = lambda *a, **kw: None
-fake_st.components = types.ModuleType("streamlit.components")
-fake_st.components.v1 = fake_comp
-sys.modules["streamlit"] = fake_st
-sys.modules["streamlit.components"] = fake_st.components
-sys.modules["streamlit.components.v1"] = fake_comp
-
-ns = {"__name__": "test_final"}
-exec(final_code, ns)
-tmp_db = tempfile.mktemp(suffix=".db")
-ns["LOCAL_SQLITE_PATH"] = tmp_db
-ns["USE_POSTGRES"] = False
-ns["init_db_once"]()
-ok, msg, code = ns["register_student"]("Amin", ns["BATCHES_SAT_MON_WED"][0], "01711111111", "01722222222", "MB Govt", "1234")
-assert ok and code == "ICT-MB-001"
-os.remove(tmp_db)
-
-print("FINAL VERIFICATION 100% PASSED! Lines:", len(final_code.splitlines()))
