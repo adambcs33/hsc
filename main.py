@@ -1259,21 +1259,21 @@ def render_admin_dashboard(user):
             sel_batch = st.selectbox("ব্যাচ নির্বাচন করুন", BATCHES, key="att_batch")
         with a2:
             att_date = st.date_input("তারিখ", value=today_date())
-           friday_flag = is_friday(att_date)
+        friday_flag = is_friday(att_date)
         scheduled_flag = is_batch_scheduled_on(sel_batch, att_date)
         allow_extra = False
         if friday_flag:
-            st.warning("⚠️ নির্বাচিত তারিখ **শুক্রবার**! রুটিন অনুযায়ী শুক্রবার বন্ধ থাকে।")
-            allow_extra = st.checkbox("স্পেশাল/এক্সট্রা ক্লাস হিসেবে শুক্রবারের হাজিরা নিতে চাই")
+        st.warning("⚠️ নির্বাচিত তারিখ **শুক্রবার**! রুটিন অনুযায়ী শুক্রবার বন্ধ থাকে।")
+        allow_extra = st.checkbox("স্পেশাল/এক্সট্রা ক্লাস হিসেবে শুক্রবারের হাজিরা নিতে চাই")
         elif not scheduled_flag:
-            st.warning(f"⚠️ নির্বাচিত তারিখে **{sel_batch}** ব্যাচের নিয়মিত ক্লাস নেই।")
-            allow_extra = st.checkbox("এক্সট্রা/মেকআপ ক্লাস হিসেবে হাজিরা নিতে চাই")
+        st.warning(f"⚠️ নির্বাচিত তারিখে **{sel_batch}** ব্যাচের নিয়মিত ক্লাস নেই।")
+        allow_extra = st.checkbox("এক্সট্রা/মেকআপ ক্লাস হিসেবে হাজিরা নিতে চাই")
 
         batch_df = df_all[df_all["ব্যাচ"] == sel_batch].reset_index(drop=True) if not df_all.empty else pd.DataFrame()
         if batch_df.empty:
-            st.info(f"'{sel_batch}' ব্যাচে এখনো কোনো শিক্ষার্থী নেই।")
+        st.info(f"'{sel_batch}' ব্যাচে এখনো কোনো শিক্ষার্থী নেই।")
         elif (not scheduled_flag) and (not allow_extra):
-            st.info("হাজিরা চালু করতে উপরের এক্সট্রা ক্লাস চেকবক্সে টিক দিন।")
+        st.info("হাজিরা চালু করতে উপরের এক্সট্রা ক্লাস চেকবক্সে টিক দিন।")
         else:
             with get_conn() as conn:
                 existing_rows = conn.execute(
