@@ -29,12 +29,19 @@ except ImportError:
 ACADEMY_NAME = "HSC ICT Academy Moulvibazar"
 LOCAL_SQLITE_PATH = "ict_academy.db"
 
-BATCHES = [
-    "8:00 AM - 9:00 AM",
-    "1:30 PM - 2:30 PM",
-    "2:30 PM - 3:30 PM",
-    "3:30 PM - 4:30 PM",
+BATCHES_SAT_MON_WED = [
+    "শনি-সোম-বুধ | 8:00 AM - 9:00 AM",
+    "শনি-সোম-বুধ | 1:30 PM - 2:30 PM",
+    "শনি-সোম-বুধ | 2:30 PM - 3:30 PM",
+    "শনি-সোম-বুধ | 3:30 PM - 4:30 PM",
 ]
+BATCHES_SUN_TUE_THU = [
+    "রবি-মঙ্গল-বৃহঃ | 8:00 AM - 9:00 AM",
+    "রবি-মঙ্গল-বৃহঃ | 1:30 PM - 2:30 PM",
+    "রবি-মঙ্গল-বৃহঃ | 2:30 PM - 3:30 PM",
+    "রবি-মঙ্গল-বৃহঃ | 3:30 PM - 4:30 PM",
+]
+BATCHES = BATCHES_SAT_MON_WED + BATCHES_SUN_TUE_THU
 MAX_PER_BATCH = 25
 CYCLE_DAYS = 12
 FEE_AMOUNT = 700
